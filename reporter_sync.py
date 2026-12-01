@@ -321,9 +321,39 @@ def _apply_goal_mapping(data: dict, mapping: dict | None) -> None:
             r["score"] = rating_map.convert(r.get("raw_score"), mapping)
 
 
+def _keep_fuller_sides(sb, match_id: str, data: dict) -> list[str]:
+    """For an automatic re-check: a side the re-fetch found FEWER ratings for
+    keeps the ratings already stored (a search that missed the page, or picked
+    a thinner one, must not wipe good scores). Mutates `data`; returns the
+    sides kept ('home'/'away')."""
+    rows = sb._rest(
+        "GET",
+        f"matches_reporter_link?match_id=eq.{match_id}"
+        "&select=urls,home_ratings,away_ratings",
+    ).json()
+    if not rows:
+        return []
+    old = rows[0]
+    kept = []
+    for side in ("home", "away"):
+        prev = old.get(f"{side}_ratings") or []
+        if len(data.get(f"{side}_team_ratings") or []) < len(prev):
+            data[f"{side}_team_ratings"] = prev
+            kept.append(side)
+    if len(kept) == 2:
+        data["urls_used"] = old.get("urls") or []
+    elif kept:
+        data["urls_used"] = list(dict.fromkeys(
+            [*(old.get("urls") or []), *(data.get("urls_used") or [])]))
+    return kept
+
+
 def run(match_id: str, *, run_id: int | None, github_run_id: str | None,
         delay: float, abola_url: str | None = None,
-        goal_url: str | None = None) -> dict:
+        goal_url: str | None = None, keep_fuller: bool = False) -> dict:
+    """Fetch and store one match's reporter ratings. `keep_fuller` (automatic
+    re-checks) never lets the fetch replace a side's stored ratings with fewer;
+    a manual run always stores what it finds."""
     sync._load_dotenv()
     sb = sync.Supabase()
     _load_team_aliases(sb)
@@ -361,6 +391,11 @@ def run(match_id: str, *, run_id: int | None, github_run_id: str | None,
                                      goal_id=effective_goal_id, **override)
         if provider.source == "goal":
             _apply_goal_mapping(data, cfg["rating_mapping"])
+        if keep_fuller:
+            kept = _keep_fuller_sides(sb, match_id, data)
+            if kept:
+                print(f"Reporter re-check: kept the stored {' and '.join(kept)} "
+                      "ratings (the re-fetch found fewer).", file=sys.stderr)
         linked, total = _store_and_link(sb, match_id, m["home_team_id"],
                                         m["away_team_id"], data)
         sync._finish_run(sb, run_id, status="success", games_count=total)

@@ -56,6 +56,26 @@ SETTLE_MAX_PER_RUN = 30
 # What the settle re-crawl records in zerozero_stat_history when it changes.
 SETTLE_HISTORY_STATS = ("goals", "penalties_scored", "own_goals", "assists",
                         "yellow_cards", "red_card", "entered_min", "left_min")
+# One pass at 14 h isn't always enough: zerozero added David Moreira's assist
+# in Gil Vicente-Estoril (2026-11-29) only after that re-crawl. So every match
+# gets one last zerozero re-crawl this long after kickoff (it can take ~48 h).
+SETTLE_FINAL_AFTER_HOURS = 40
+
+# Liga Lendária scores a round once, when the round's last match goes final
+# (fixtures.isfinished flip -> auto-sim); a later correction only counts after
+# a manual re-sim. So while a round's last match is being played, each earlier
+# match of that round is re-checked once (zerozero re-crawl + A Bola re-fetch
+# when a player is still unscored) so the fixes land before the round closes.
+# The window runs from the last kickoff; the hourly settle sweep and the 30-min
+# reporter sweep both fall inside it.
+ROUND_END_WINDOW_HOURS = 3
+
+# A Bola sometimes edits a crónica after we've read it (Académico-Alverca,
+# 2026-11-28: Messeguem's rating appeared 6 min after our fetch). Once a match
+# has ratings for both sides nothing re-read the page, so a match that still
+# has a player who played without a score is re-fetched once, this long after
+# kickoff, if its last fetch was before then.
+REPORTER_RECHECK_AFTER_HOURS = 8
 
 
 def _load_dotenv(path: str = ".env") -> None:
@@ -808,29 +828,149 @@ def _maybe_fetch_round_reporters(games: list[dict], *, round_no: int | None,
         print(f"  ! reporter round auto-fetch failed: {err}", file=sys.stderr)
 
 
+def _rounds_ending(sb: Supabase, comp_ids: list[str], now: datetime) -> list[dict]:
+    """Rounds whose LAST match kicked off within the past ROUND_END_WINDOW_HOURS,
+    i.e. rounds Liga Lendária is about to close. Each item carries the round's
+    matches (id, url, status, kickoff_at, scraped_at) and its `last_kickoff`.
+    A round with a match that has no kickoff or is postponed isn't ending: LLP
+    only closes a round once every match in it is played."""
+    if not comp_ids:
+        return []
+    lo = now - timedelta(hours=ROUND_END_WINDOW_HOURS)
+    recent = sb._rest("GET", "matches", params=[
+        ("select", "competition_id,round"),
+        ("competition_id", f"in.({','.join(comp_ids)})"),
+        ("round", "not.is.null"),
+        ("and", f"(kickoff_at.gte.{lo.isoformat()},kickoff_at.lte.{now.isoformat()})"),
+    ]).json()
+    out = []
+    for comp_id, round_no in sorted({(r["competition_id"], r["round"]) for r in recent}):
+        rows = sb._rest("GET", "matches", params=[
+            ("select", "id,url,status,kickoff_at,scraped_at"),
+            ("competition_id", f"eq.{comp_id}"),
+            ("round", f"eq.{round_no}"),
+        ]).json()
+        kickoffs = [_parse_iso(r.get("kickoff_at")) for r in rows]
+        if not rows or None in kickoffs \
+                or any(r.get("status") == "postponed" for r in rows):
+            continue
+        last = max(kickoffs)
+        if lo <= last <= now:
+            out.append({"competition_id": comp_id, "round": round_no,
+                        "last_kickoff": last, "matches": rows})
+    return out
+
+
+def _round_end_recrawls(rounds: list[dict]) -> list[dict]:
+    """The finished matches of each ending round that zerozero hasn't been
+    re-read for since the round's last kickoff (one re-crawl each: the crawl
+    moves scraped_at past that kickoff). The last match itself is still live."""
+    due = []
+    for rd in rounds:
+        last = rd["last_kickoff"]
+        for m in rd["matches"]:
+            ko = _parse_iso(m.get("kickoff_at"))
+            scraped = _parse_iso(m.get("scraped_at"))
+            if m.get("status") == "final" and m.get("url") and ko and ko < last \
+                    and (scraped is None or scraped < last):
+                due.append(m)
+    return due
+
+
+def reporter_recheck_due(sb: Supabase, competition_id: str,
+                         now: datetime | None = None) -> list[str]:
+    """Matches whose reporter page is worth reading ONE more time: ratings were
+    found for both sides (otherwise the gap-fill keeps retrying it anyway), a
+    player who actually played still has no score, and the last fetch predates
+    a re-check point -- REPORTER_RECHECK_AFTER_HOURS after kickoff, or the last
+    kickoff of a round that's about to close. Fetching moves fetched_at past
+    that point, so each re-check happens once."""
+    now = now or datetime.now(timezone.utc)
+    # match id -> the instant its last fetch must postdate
+    checkpoint: dict[str, datetime] = {}
+    lo = now - timedelta(days=REPORTER_SWEEP_MAX_AGE_DAYS)
+    hi = now - timedelta(hours=REPORTER_RECHECK_AFTER_HOURS)
+    for m in sb._rest("GET", "matches", params=[
+        ("select", "id,kickoff_at"),
+        ("competition_id", f"eq.{competition_id}"),
+        ("status", "eq.final"),
+        ("and", f"(kickoff_at.gte.{lo.isoformat()},kickoff_at.lte.{hi.isoformat()})"),
+    ]).json():
+        ko = _parse_iso(m.get("kickoff_at"))
+        if ko:
+            checkpoint[m["id"]] = ko + timedelta(hours=REPORTER_RECHECK_AFTER_HOURS)
+    for rd in _rounds_ending(sb, [competition_id], now):
+        last = rd["last_kickoff"]
+        for m in rd["matches"]:
+            ko = _parse_iso(m.get("kickoff_at"))
+            if m.get("status") == "final" and ko and ko < last:
+                checkpoint[m["id"]] = max(checkpoint.get(m["id"], last), last)
+    if not checkpoint:
+        return []
+
+    gaps = {r["match_id"] for r in sb._rest(
+        "GET",
+        f"match_players?match_id=in.({','.join(checkpoint)})"
+        "&reporter_linked=eq.false&did_not_play=eq.false"
+        "&or=(is_starter.eq.true,entered_min.not.is.null)&select=match_id",
+    ).json()}
+    if not gaps:
+        return []
+    due = []
+    for link in sb._rest(
+        "GET",
+        f"matches_reporter_link?match_id=in.({','.join(sorted(gaps))})"
+        "&select=match_id,fetched_at,home_ratings,away_ratings",
+    ).json():
+        if not (link.get("home_ratings") and link.get("away_ratings")):
+            continue  # one side or nothing yet: the gap-fill retries it
+        fetched = _parse_iso(link.get("fetched_at"))
+        if fetched is None or fetched < checkpoint[link["match_id"]]:
+            due.append(link["match_id"])
+    return sorted(due)
+
+
 def _fetch_missing_reporters(sb: Supabase, competition_id: str, *,
                               github_run_id: str | None, delay: float) -> int:
     """Fetch reporter scores for any finished match in this competition that
     still has unlinked players. Runs after a manual crawl so predraft games
-    (and any other gaps) get filled in automatically. Returns the number of
-    matches it attempted to fetch (0 when nothing was missing)."""
+    (and any other gaps) get filled in automatically. Also runs the one-off
+    re-checks of reporter_recheck_due, which never let a re-fetch replace a
+    side's ratings with fewer. Returns the number of matches it attempted to
+    fetch (0 when nothing was missing)."""
     try:
         match_ids = sb.unscored_finished_matches(competition_id)
-        if not match_ids:
-            return 0
-        print(f"  reporter gap-fill: {len(match_ids)} match(es) with missing scores",
-              file=sys.stderr)
-        import reporter_sync  # lazy: reporter_sync imports sync (circular)
-        for mid in match_ids:
-            try:
-                reporter_sync.run(mid, run_id=None, github_run_id=github_run_id,
-                                  delay=delay)
-            except Exception as err:  # noqa: BLE001
-                print(f"  ! reporter gap-fill failed for {mid}: {err}", file=sys.stderr)
-        return len(match_ids)
     except Exception as err:  # noqa: BLE001
         print(f"  ! reporter gap-fill scan failed: {err}", file=sys.stderr)
+        match_ids = []
+    try:
+        recheck = [m for m in reporter_recheck_due(sb, competition_id)
+                   if m not in match_ids]
+    except Exception as err:  # noqa: BLE001
+        print(f"  ! reporter re-check scan failed: {err}", file=sys.stderr)
+        recheck = []
+    if not match_ids and not recheck:
         return 0
+    import reporter_sync  # lazy: reporter_sync imports sync (circular)
+    if match_ids:
+        print(f"  reporter gap-fill: {len(match_ids)} match(es) with missing scores",
+              file=sys.stderr)
+    for mid in match_ids:
+        try:
+            reporter_sync.run(mid, run_id=None, github_run_id=github_run_id,
+                              delay=delay)
+        except Exception as err:  # noqa: BLE001
+            print(f"  ! reporter gap-fill failed for {mid}: {err}", file=sys.stderr)
+    if recheck:
+        print(f"  reporter re-check: {len(recheck)} match(es) still missing a "
+              "player's score", file=sys.stderr)
+    for mid in recheck:
+        try:
+            reporter_sync.run(mid, run_id=None, github_run_id=github_run_id,
+                              delay=delay, keep_fuller=True)
+        except Exception as err:  # noqa: BLE001
+            print(f"  ! reporter re-check failed for {mid}: {err}", file=sys.stderr)
+    return len(match_ids) + len(recheck)
 
 
 def _hand_live_to_watcher(sb: Supabase, game: dict) -> None:
@@ -1589,39 +1729,88 @@ def _record_zerozero_changes(sb: Supabase, match_id: str,
     return len(rows)
 
 
+def _settle_final_due(m: dict) -> bool:
+    """True when zerozero hasn't been re-read for this match since
+    SETTLE_FINAL_AFTER_HOURS after kickoff (the final settle re-crawl)."""
+    ko = _parse_iso(m.get("kickoff_at"))
+    scraped = _parse_iso(m.get("scraped_at"))
+    if ko is None:
+        return False
+    return scraped is None or scraped < ko + timedelta(hours=SETTLE_FINAL_AFTER_HOURS)
+
+
+def settle_due(sb: Supabase, comp_ids: list[str],
+               now: datetime | None = None) -> list[tuple[tuple[str, ...], dict]]:
+    """The settle sweep's work list, as (passes, match) pairs, most urgent
+    first. A match is crawled once per run even when several passes want it;
+    `passes` lists them all:
+      'round end' -- an earlier match of a round whose last match is being
+                     played (see ROUND_END_WINDOW_HOURS); it has a deadline.
+      'first'     -- SETTLE_AFTER_HOURS after kickoff; stamps settled_crawl_at.
+      'final'     -- SETTLE_FINAL_AFTER_HOURS after kickoff, once the first
+                     pass is done; the crawl moves scraped_at past that point.
+    At most SETTLE_MAX_PER_RUN matches."""
+    if not comp_ids:
+        return []
+    now = now or datetime.now(timezone.utc)
+    lo = (now - timedelta(days=SETTLE_MAX_AGE_DAYS)).isoformat()
+    common = [("status", "eq.final"), ("url", "not.is.null"),
+              ("competition_id", f"in.({','.join(comp_ids)})"),
+              ("order", "kickoff_at")]
+    first = sb._rest("GET", "matches", params=[
+        ("select", "id,url,kickoff_at,scraped_at"), *common,
+        ("settled_crawl_at", "is.null"),
+        ("and", f"(kickoff_at.gte.{lo},kickoff_at.lte."
+                f"{(now - timedelta(hours=SETTLE_AFTER_HOURS)).isoformat()})"),
+        ("limit", str(SETTLE_MAX_PER_RUN)),
+    ]).json()
+    final = [m for m in sb._rest("GET", "matches", params=[
+        ("select", "id,url,kickoff_at,scraped_at"), *common,
+        ("settled_crawl_at", "not.is.null"),
+        ("and", f"(kickoff_at.gte.{lo},kickoff_at.lte."
+                f"{(now - timedelta(hours=SETTLE_FINAL_AFTER_HOURS)).isoformat()})"),
+    ]).json() if _settle_final_due(m)]
+    round_end = _round_end_recrawls(_rounds_ending(sb, comp_ids, now))
+
+    passes: dict[str, list[str]] = {}
+    matches: dict[str, dict] = {}  # insertion order = crawl order
+    for kind, rows in (("round end", round_end), ("first", first), ("final", final)):
+        for m in rows:
+            passes.setdefault(m["id"], []).append(kind)
+            matches.setdefault(m["id"], m)
+    return [(tuple(passes[mid]), m) for mid, m in matches.items()][:SETTLE_MAX_PER_RUN]
+
+
 def run_settle_sweep(*, github_run_id: str | None, delay: float) -> dict:
-    """Hourly cron: re-crawl every finished match of an active competition once,
-    SETTLE_AFTER_HOURS after kickoff, so zerozero's post-match corrections land
-    in the DB (and reach subscribers through the usual match_players webhooks).
-    Stamps matches.settled_crawl_at so each match is only re-crawled once.
+    """Hourly cron: re-crawl finished matches of active competitions so
+    zerozero's post-match corrections land in the DB (and reach subscribers
+    through the usual match_players webhooks): once SETTLE_AFTER_HOURS after
+    kickoff (stamps matches.settled_crawl_at), once more
+    SETTLE_FINAL_AFTER_HOURS after kickoff, and once while the match's round is
+    about to close in Liga Lendária (see settle_due).
     Scheduled-trigger crawls never chain reporter fetches."""
     sb = Supabase()
     comp_ids = [c["id"] for c in sb.active_competitions() if c.get("id")]
     if not comp_ids:
         return {"settled": 0, "failed": 0}
-    now = datetime.now(timezone.utc)
-    lo = (now - timedelta(days=SETTLE_MAX_AGE_DAYS)).isoformat()
-    hi = (now - timedelta(hours=SETTLE_AFTER_HOURS)).isoformat()
-    due = sb._rest("GET", "matches", params=[
-        ("select", "id,url,kickoff_at"),
-        ("status", "eq.final"),
-        ("settled_crawl_at", "is.null"),
-        ("url", "not.is.null"),
-        ("competition_id", f"in.({','.join(comp_ids)})"),
-        ("and", f"(kickoff_at.gte.{lo},kickoff_at.lte.{hi})"),
-        ("order", "kickoff_at"),
-        ("limit", str(SETTLE_MAX_PER_RUN)),
-    ]).json()
-    print(f"Settle sweep: {len(due)} finished match(es) to re-crawl.", file=sys.stderr)
+    due = settle_due(sb, comp_ids)
+    counts = {k: sum(1 for passes, _ in due if k in passes)
+              for k in ("round end", "first", "final")}
+    print(f"Settle sweep: {len(due)} finished match(es) to re-crawl "
+          f"({counts['round end']} round end, {counts['first']} first, "
+          f"{counts['final']} final).", file=sys.stderr)
 
     settled = failed = 0
-    for i, m in enumerate(due, 1):
-        jobstatus.report(f"Settle re-crawl {m['id']}", current=i, total=len(due))
+    for i, (passes, m) in enumerate(due, 1):
+        jobstatus.report(f"Settle re-crawl {m['id']} ({', '.join(passes)})",
+                         current=i, total=len(due))
         try:
             before = _zerozero_snapshot(sb, m["id"])
             run(jornada=None, match_url=m["url"], run_id=None, trigger="schedule",
                 github_run_id=github_run_id, delay=delay)
-            sb.update("matches", f"id=eq.{m['id']}", {"settled_crawl_at": _now()})
+            if "first" in passes:
+                sb.update("matches", f"id=eq.{m['id']}",
+                          {"settled_crawl_at": _now()})
             settled += 1
             try:  # history is a side record: never fail the re-crawl over it
                 n = _record_zerozero_changes(sb, m["id"], before,
