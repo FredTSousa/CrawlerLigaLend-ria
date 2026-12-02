@@ -29,7 +29,9 @@ export default async function RootLayout({
               <Link href="/" className="brand">⚽ Crawler LLP</Link>
               <Nav />
               <span className="spacer" />
-              <span className="muted" style={{ fontSize: 13 }}>{user.email}</span>
+              <Link href="/account" className="muted" style={{ fontSize: 13 }} title="Account and password">
+                {user.email}
+              </Link>
               <SignOut />
             </div>
           </header>
