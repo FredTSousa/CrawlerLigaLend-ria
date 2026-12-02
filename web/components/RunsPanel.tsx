@@ -64,6 +64,7 @@ export default function RunsPanel({
   if (!runs.length) return <p className="muted">No crawl runs yet.</p>;
 
   return (
+    <div className="tablewrap">
     <table>
       <thead>
         <tr>
@@ -90,6 +91,7 @@ export default function RunsPanel({
         ))}
       </tbody>
     </table>
+    </div>
   );
 }
 

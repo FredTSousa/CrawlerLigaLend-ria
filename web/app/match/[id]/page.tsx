@@ -19,7 +19,7 @@ export default async function MatchPage({
     .from("matches")
     .select(
       "id, round, played_on, home_score, away_score, url, status, minute, " +
-        "home_team_id, away_team_id, " +
+        "home_team_id, away_team_id, competition_id, lp_round, lp_fixture, " +
         "home_team:teams!matches_home_team_id_fkey(id,name), " +
         "away_team:teams!matches_away_team_id_fkey(id,name)",
     )
@@ -42,6 +42,24 @@ export default async function MatchPage({
 
   const m = match as any;
   const rep = reporter as any;
+
+  // Official ligaportugal.pt match page (same URL the /official-diff report
+  // links to). Only for matches the official job has mapped (lp_round set).
+  // Shown in the phone-only sources line; errors just drop the link.
+  let officialUrl: string | null = null;
+  if (m?.competition_id && m?.lp_round != null && m?.lp_fixture != null) {
+    const { data: lpComp } = await supabase
+      .from("competitions")
+      .select("lp_season, lp_competition")
+      .eq("id", m.competition_id)
+      .maybeSingle();
+    const c = lpComp as any;
+    if (c?.lp_season && c?.lp_competition) {
+      officialUrl =
+        `https://www.ligaportugal.pt/match/${c.lp_season}/${c.lp_competition}/` +
+        `${m.lp_round}/${m.lp_fixture}?tab=match_formations`;
+    }
+  }
 
   // Group match_events by player_id and attach to each player row.
   const evByPlayer = new Map<string, any[]>();
@@ -93,10 +111,12 @@ export default async function MatchPage({
     );
   }
 
+  const reporterUrls: string[] = rep?.urls || [];
+
   return (
-    <>
+    <div className="matchpage">
       <LiveRefresh active={m.status === "live"} />
-      <div className="panel">
+      <div className="panel mp-head">
         <div className="row" style={{ justifyContent: "space-between" }}>
           <div>
             <div className="row muted" style={{ gap: 8 }}>
@@ -122,9 +142,28 @@ export default async function MatchPage({
             <CrawlButton kind="reporter" target={m.id} label="Fetch reporter score" />
           </span>
         </div>
+        {/* Phone only: the pages to check against, up top instead of at the
+            bottom of a long scroll (desktop keeps the source line below). */}
+        <div className="phone-only srclinks">
+          {reporterUrls.map((u, i) => (
+            <a key={u} href={u} target="_blank" rel="noreferrer">
+              {isGoal ? "Goal" : reporterUrls.length > 1 ? `A Bola ${i + 1}` : "A Bola"} ↗
+            </a>
+          ))}
+          {m.url && (
+            <a href={m.url} target="_blank" rel="noreferrer">
+              zerozero ↗
+            </a>
+          )}
+          {officialUrl && (
+            <a href={officialUrl} target="_blank" rel="noreferrer">
+              official ↗
+            </a>
+          )}
+        </div>
       </div>
 
-      <div className="panel">
+      <div className="panel mp-lineup">
         <Lineup
           home={{ id: m.home_team_id, name: m.home_team?.name }}
           away={{ id: m.away_team_id, name: m.away_team?.name }}
@@ -135,7 +174,7 @@ export default async function MatchPage({
       </div>
 
       {rep && (
-        <div className="panel">
+        <div className="panel mp-link">
           <div className="row" style={{ justifyContent: "space-between" }}>
             <h2 style={{ margin: 0 }}>Reporter linking — {sourceLabel}</h2>
             <span className="row" style={{ gap: 6 }}>
@@ -178,7 +217,7 @@ export default async function MatchPage({
         </div>
       )}
 
-      <div className="panel">
+      <div className="panel mp-scraped">
         <h2>Reporter ratings — {sourceLabel} (as scraped)</h2>
         {rep ? (
           <>
@@ -206,14 +245,14 @@ export default async function MatchPage({
         )}
       </div>
 
-      <p>
+      <p className="mp-back">
         {m.round ? (
           <Link href={`/round/${m.round}`}>← Round {m.round}</Link>
         ) : (
           <Link href="/">← Dashboard</Link>
         )}
       </p>
-    </>
+    </div>
   );
 }
 
@@ -232,6 +271,7 @@ function ReporterTable({ title, rows, showRaw }: { title: string; rows: any[]; s
   return (
     <div style={{ marginBottom: 14 }}>
       <h3 style={{ margin: "0 0 6px" }}>{title}</h3>
+      <div className="tablewrap">
       <table>
         <thead>
           <tr>
@@ -254,6 +294,7 @@ function ReporterTable({ title, rows, showRaw }: { title: string; rows: any[]; s
           ))}
         </tbody>
       </table>
+      </div>
     </div>
   );
 }

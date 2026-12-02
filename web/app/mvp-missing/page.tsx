@@ -102,6 +102,7 @@ function MvpTable({ rows, mById }: { rows: any[]; mById: Map<string, any> }) {
     return <p className="muted">No gaps here. 🎉</p>;
   }
   return (
+    <div className="tablewrap">
     <table>
       <thead>
         <tr>
@@ -127,5 +128,6 @@ function MvpTable({ rows, mById }: { rows: any[]; mById: Map<string, any> }) {
         })}
       </tbody>
     </table>
+    </div>
   );
 }

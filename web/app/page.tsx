@@ -73,6 +73,7 @@ export default async function Dashboard() {
       {liveGames.length > 0 && (
         <div className="panel">
           <h2>Live now</h2>
+          <div className="tablewrap">
           <table>
             <tbody>
               {liveGames.map((g) => (
@@ -88,6 +89,7 @@ export default async function Dashboard() {
               ))}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 
@@ -113,6 +115,7 @@ export default async function Dashboard() {
                 </div>
               )}
               {g.loose.length > 0 && (
+                <div className="tablewrap">
                 <table>
                   <tbody>
                     {g.loose.map((m) => (
@@ -132,6 +135,7 @@ export default async function Dashboard() {
                     ))}
                   </tbody>
                 </table>
+                </div>
               )}
             </div>
           ))

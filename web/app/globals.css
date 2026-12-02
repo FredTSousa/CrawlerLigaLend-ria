@@ -197,3 +197,81 @@ summary .teams .score { font-variant-numeric: tabular-nums; }
 .live-badge::before { content: "● "; }
 .sched-badge { color: var(--muted); font-size: 12px; border: 1px solid var(--border); padding: 1px 8px; border-radius: 999px; }
 .ft-badge { color: var(--muted); font-size: 12px; }
+
+/* ------------------------------------------------------------------
+   Phone layout. Everything below only applies on screens up to 640px
+   wide (or hides phone-only bits above that), so the desktop look is
+   untouched. Markup hooks: .phone-only, .tablewrap, .linkctl,
+   .matchpage + .mp-* (match page section order), .srclinks.
+   ------------------------------------------------------------------ */
+
+/* Wrapper that is invisible on desktop: its children sit in the parent
+   flex row exactly as before. On phones it becomes its own row. */
+.linkctl { display: contents; }
+
+@media (min-width: 641px) {
+  .phone-only { display: none !important; }
+}
+
+@media (max-width: 640px) {
+  /* Page chrome: tighter padding so content gets the width. */
+  .container { padding: 12px 10px 48px; }
+  .panel { padding: 12px; margin-bottom: 12px; }
+  .login-card { margin: 32px auto; }
+
+  /* Header on two lines: brand + account + sign out, then the menu. */
+  header.site .inner { flex-wrap: wrap; gap: 4px 10px; padding: 8px 10px; }
+  header.site .brand { white-space: nowrap; }
+  header.site a[href="/account"] {
+    max-width: 42vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  header.site nav { order: 3; flex-basis: 100%; margin-left: -10px; flex-wrap: wrap; }
+  header.site nav a,
+  header.site nav .navtrigger { padding: 9px 10px; }
+  /* Open dropdowns leftwards so they stay on screen. */
+  header.site nav .navmenu { left: auto; right: 0; }
+
+  /* iOS zooms into any field under 16px when it is tapped. */
+  input, select, textarea { font-size: 16px !important; }
+
+  /* Bigger tap targets. */
+  .btn { min-height: 40px; padding: 9px 14px; }
+  .mvpbtn { padding: 8px 12px; font-size: 13px; }
+  .round-chip { padding: 11px 0; }
+
+  /* Wide tables scroll inside their own box instead of the page. */
+  .tablewrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  th, td { padding: 7px 6px; }
+  .tablewrap td:last-child { white-space: nowrap; }
+
+  /* Round page match rows. */
+  summary .teams { gap: 8px; }
+  details.game > summary { padding: 10px; }
+  .game-body { padding: 10px; }
+
+  /* Lineup: the stat editor is always visible and easy to hit. */
+  .stat-edit-btn { opacity: .9; font-size: 17px; padding: 4px 8px; }
+  .stat-edit-pop { padding: 10px 12px; gap: 8px; }
+
+  /* Match page: linking first, then lineup, then the raw ratings. */
+  .matchpage { display: flex; flex-direction: column; }
+  .matchpage > .mp-head    { order: 1; }
+  .matchpage > .mp-link    { order: 2; }
+  .matchpage > .mp-lineup  { order: 3; }
+  .matchpage > .mp-scraped { order: 4; }
+  .matchpage > .mp-back    { order: 5; }
+  .srclinks { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .srclinks a {
+    padding: 8px 12px; border-radius: 8px; font-size: 14px; font-weight: 600;
+    background: var(--panel-2); border: 1px solid var(--border);
+  }
+
+  /* Reporter linking rows: name + status, then the controls underneath. */
+  .linkrow { gap: 6px 8px; padding: 8px 2px; }
+  .linkctl { display: flex; flex-wrap: wrap; gap: 6px; flex-basis: 100%; }
+  .linkctl select { flex: 1 1 140px; min-height: 40px; }
+  .linkfilter { display: flex; gap: 6px; margin: 0 0 12px; }
+  .linkfilter .btn { flex: 1; font-size: 13px; padding: 8px 10px; }
+  .linkfilter .btn.on { background: var(--accent); color: #07101e; border-color: var(--accent); }
+  .leftover select { flex: 1 1 160px; min-height: 40px; }
+}

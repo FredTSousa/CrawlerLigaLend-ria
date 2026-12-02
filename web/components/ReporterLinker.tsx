@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { norm } from "@/lib/norm";
@@ -32,6 +32,26 @@ type Team = { id: string; name: string };
 
 const SCORES = ["-", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"];
 
+// What needs a look on the phone worklist: not linked to a reporter entry, or
+// linked but without a grade (includes an MVP whose score didn't parse).
+function isProblem(p: Player) {
+  return !p.reporter_linked || p.reporter_score == null;
+}
+
+// True on phone-width screens (matches the CSS phone breakpoint). Starts false
+// so the server render and desktop never filter anything.
+function usePhone() {
+  const [phone, setPhone] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 640px)");
+    const sync = () => setPhone(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
+  return phone;
+}
+
 function order(a: Player, b: Player) {
   const oa = a.order_index ?? 9999;
   const ob = b.order_index ?? 9999;
@@ -61,6 +81,12 @@ export default function ReporterLinker({
   // re-annotate on the next sync). Combined with the live reporter_linked state,
   // this lets an entry return to the leftover list when its player is unlinked.
   const [manualLinks, setManualLinks] = useState<Record<string, string>>({});
+  // Phone only: list just the players that need fixing (on by default when
+  // there are any). Desktop always shows the full roster.
+  const isPhone = usePhone();
+  const problemCount = players.filter((p) => !p.did_not_play && isProblem(p)).length;
+  const [problemsOnly, setProblemsOnly] = useState(problemCount > 0);
+  const filterOn = isPhone && problemsOnly;
 
   async function call(
     fn: string,
@@ -139,6 +165,7 @@ export default function ReporterLinker({
         return !(pid && linkedIds.has(pid));
       });
     const linkedCount = roster.filter((p) => p.reporter_linked).length;
+    const shown = filterOn ? roster.filter(isProblem) : roster;
 
     return (
       <div style={{ marginBottom: 18 }} key={team.id}>
@@ -149,7 +176,13 @@ export default function ReporterLinker({
           </span>
         </div>
 
-        {roster.map((p) => {
+        {filterOn && shown.length === 0 && (
+          <p className="muted" style={{ fontSize: 13, margin: "4px 0 8px" }}>
+            All {roster.length} players linked and graded.
+          </p>
+        )}
+
+        {shown.map((p) => {
           const st = p.reporter_linked
             ? p.reporter_manual
               ? ["man", "✓ manual"]
@@ -165,6 +198,10 @@ export default function ReporterLinker({
               </span>
               <span className="pname">{p.player_name}</span>
               <span className={`st ${st[0]}`}>{st[1]}</span>
+              {p.reporter_linked && p.reporter_score == null && (
+                <span className="phone-only st miss">no grade</span>
+              )}
+              <span className="linkctl">
               {!p.reporter_linked && leftovers.length > 0 && (
                 <select
                   disabled={busy}
@@ -209,6 +246,7 @@ export default function ReporterLinker({
                   unlink
                 </button>
               )}
+              </span>
             </div>
           );
         })}
@@ -257,6 +295,22 @@ export default function ReporterLinker({
           {err}
         </p>
       )}
+      <div className="phone-only linkfilter">
+        <button
+          type="button"
+          className={`btn secondary${problemsOnly ? " on" : ""}`}
+          onClick={() => setProblemsOnly(true)}
+        >
+          Needs a look ({problemCount})
+        </button>
+        <button
+          type="button"
+          className={`btn secondary${problemsOnly ? "" : " on"}`}
+          onClick={() => setProblemsOnly(false)}
+        >
+          All players
+        </button>
+      </div>
       {section(home, homeRatings)}
       {section(away, awayRatings)}
     </>

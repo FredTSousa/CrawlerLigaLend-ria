@@ -330,6 +330,7 @@ export default async function OfficialDiffPage({
                     <Link href={`/match/${matchId}`}>fix on match page →</Link>
                   </span>
                 </div>
+                <div className="tablewrap">
                 <table>
                   <thead>
                     <tr>
@@ -372,6 +373,7 @@ export default async function OfficialDiffPage({
                     ))}
                   </tbody>
                 </table>
+                </div>
               </div>
             );
           })
@@ -402,6 +404,7 @@ export default async function OfficialDiffPage({
             `${settledCount === 1 ? "" : "es"} changed.`}
         </p>
         {history.length ? (
+          <div className="tablewrap">
           <table>
             <thead>
               <tr>
@@ -438,6 +441,7 @@ export default async function OfficialDiffPage({
               })}
             </tbody>
           </table>
+          </div>
         ) : (
           <p className="muted">No changes recorded yet.</p>
         )}
@@ -450,6 +454,7 @@ export default async function OfficialDiffPage({
             Their official events aren't compared above. Usually an unused substitute
             (zerozero has no lineup row) or a shirt-number mismatch.
           </p>
+          <div className="tablewrap">
           <table>
             <thead>
               <tr>
@@ -472,6 +477,7 @@ export default async function OfficialDiffPage({
               ))}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 

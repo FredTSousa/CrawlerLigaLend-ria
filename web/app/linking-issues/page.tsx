@@ -43,6 +43,7 @@ export default async function LinkingIssuesPage() {
 
       {issues.length ? (
         <div className="panel">
+          <div className="tablewrap">
           <table>
             <thead>
               <tr>
@@ -74,6 +75,7 @@ export default async function LinkingIssuesPage() {
               })}
             </tbody>
           </table>
+          </div>
         </div>
       ) : (
         <div className="panel">
