@@ -573,20 +573,65 @@ def _header_strong(el):
     return s if s and NOTAS_RE.search(s.get_text(" ", strip=True)) else None
 
 
+# The phrase with its team still to come: "As notas dos jogadores do " -- what the
+# first <strong> holds when the editor split one bold header into several.
+_HDR_OPEN_RE = re.compile(_HDR + r"\s+d\w*(?:\s+jogadores\s+d\w*)?\s*$", re.I)
+
+
+def _header_bold_run(el) -> list:
+    """The bold node(s) that make up the header: the phrase's <strong>, plus --
+    only when it stops right at the connector ('As notas dos jogadores do ') --
+    the bold siblings directly after it. A Bola's editor sometimes splits one
+    bold header into adjacent <strong>s:
+        <strong>As notas dos jogadores do </strong><strong>Gil Vicente</strong>
+        <strong> (4x2x3x1)</strong>: Lucão (5), ...
+    Read alone, the first gives the team 'jogadores do' and the side's ratings
+    land in a bucket no match ever picks (Est. Amadora 1-0 Gil Vicente). Only
+    whitespace may sit between the parts. A complete first bold is NOT extended,
+    so a player who happens to be bolded right after it isn't read as the team."""
+    s = _header_strong(el)
+    if not s:
+        return []
+    run = [s]
+    if not _HDR_OPEN_RE.search(s.get_text(" ", strip=True)):
+        return run
+    sib = s.next_sibling
+    while sib is not None:
+        if isinstance(sib, str):
+            if sib.strip():
+                break
+        elif sib.name in ("strong", "b"):
+            run.append(sib)
+        else:
+            break
+        sib = sib.next_sibling
+    return run
+
+
 def _team_of_header(el) -> str | None:
     """Team named in an 'as notas d<team>' header (h1/h2/p/strong)."""
     tl = el.find("a", attrs={"data-resource-type": "team"})
     if tl and NOTAS_RE.search(el.get_text(" ", strip=True)):
         return tl.get_text(strip=True)
     # Read the name from the header text. When a <strong> holds the phrase, read
-    # only IT -- otherwise, with no colon ("NOTAS DO AVES SAD Adriel Ramos (8)"),
-    # we'd swallow the first player into the team name. The ":" / "(formation)"
-    # suffix often live outside the bold, and on big-three pages the phrase is in
-    # the headline ("...(as notas do Benfica)"), so stop at "(", ":" or end.
-    src = _header_strong(el) or el
-    m = re.search(_HDR + r"\s+d\w*\s+(?:jogadores\s+d\w*\s+)?(.+?)\s*(?:\(|:|$)",
-                  src.get_text(" ", strip=True), re.I)
-    return re.sub(r"^[(\s]+|[)\s]+$", "", m.group(1)) or None if m else None
+    # only IT (with any bold continuation, see _header_bold_run) -- otherwise,
+    # with no colon ("NOTAS DO AVES SAD Adriel Ramos (8)"), we'd swallow the
+    # first player into the team name. The ":" / "(formation)" suffix often live
+    # outside the bold, and on big-three pages the phrase is in the headline
+    # ("...(as notas do Benfica)"), so stop at "(", ":" or end.
+    pat = _HDR + r"\s+d\w*\s+(?:jogadores\s+d\w*\s+)?(.+?)\s*(?:\(|:|$)"
+    run = _header_bold_run(el)
+    sources = [" ".join(n.get_text(" ", strip=True) for n in run)] if run else []
+    # The bold may still stop at the connector with the team left unbolded
+    # ("<strong>As notas dos jogadores do </strong>Gil Vicente (4x2x3x1): ..."),
+    # so fall back to the whole line, which stops at the formation/colon.
+    sources.append(el.get_text(" ", strip=True))
+    for text in sources:
+        m = re.search(pat, re.sub(r"\s+", " ", text), re.I)
+        name = re.sub(r"^[(\s]+|[)\s]+$", "", m.group(1)) if m else ""
+        if name and not re.fullmatch(r"jogadores\s+d\w*", name, re.I):
+            return name
+    return None
 
 
 def _after_header(el) -> str:
@@ -595,11 +640,12 @@ def _after_header(el) -> str:
     even with no colon). But some pages bold the WHOLE line ('Notas do Alverca:
     Matheus Mendes (5); ...' all in one <strong>), so nothing follows it -- there,
     fall back to stripping the 'as notas d…:' prefix off the full text."""
-    strong = _header_strong(el)
-    if strong:
+    run = _header_bold_run(el)
+    if run:
+        last = run[-1]  # a header split over several bolds ends at the last one
         parts, seen = [], False
         for ch in el.children:
-            if ch is strong:
+            if ch is last:
                 seen = True
             elif seen:
                 parts.append(ch if isinstance(ch, str) else ch.get_text())
